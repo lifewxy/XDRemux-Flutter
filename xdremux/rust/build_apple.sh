@@ -23,6 +23,7 @@
 # build_ios.sh / build_ios_sim.sh, which stage archives for the Flutter app.
 #
 # Env:
+#   XDREMUX_APPLE_LIBHEIF_ROOT   optional build-libheif-apple.sh output root
 #   XDREMUX_APPLE_SLICES   space-separated subset of: macos ios ios-sim (default: all)
 #   XDREMUX_APPLE_ARCHS    architectures for macos: "arm64" (default; Intel
 #                          Macs are not supported) or "arm64 x86_64"
@@ -113,9 +114,19 @@ build_x265() {
 arch_lib() {
   local arch="$1" rust_target="$2" x265_dir="$3" x265_10bit_dir="$4"; shift 4
   local out="$STAGE/arch-$rust_target.a"
+  local decoder_features="" sdk
+  if [[ -n "${XDREMUX_APPLE_LIBHEIF_ROOT:-}" ]]; then
+    case "$rust_target" in
+      *-darwin) sdk=macosx ;;
+      *-ios-sim|x86_64-apple-ios) sdk=iphonesimulator ;;
+      *-ios) sdk=iphoneos ;;
+    esac
+    export XDREMUX_LIBHEIF_PREFIX="$XDREMUX_APPLE_LIBHEIF_ROOT/$sdk-$arch"
+    decoder_features=libheif-decoder
+  fi
   if [ "$HEVC" = "vt" ]; then
     echo "==> Rust staticlib ($rust_target, VideoToolbox only)" >&2
-    cargo build --target "$rust_target" --release --lib >&2
+    cargo build --features "$decoder_features" --target "$rust_target" --release --lib >&2
     cp "$TARGET_DIR/$rust_target/release/libxdremux_core.a" "$out"
     echo "$out"
     return
@@ -134,7 +145,7 @@ arch_lib() {
   fi
   echo "==> Rust staticlib ($rust_target)" >&2
   XDREMUX_X265_DIR="$(cd "$x265_dir" && pwd)" XDREMUX_X265_MAIN10_DIR="$main10_dir" \
-    cargo build --target "$rust_target" --release --lib >&2
+    cargo build --features "$decoder_features" --target "$rust_target" --release --lib >&2
   libtool -static -o "$out" \
     "$TARGET_DIR/$rust_target/release/libxdremux_core.a" \
     "$x265_dir/libx265.a" >&2
@@ -158,11 +169,14 @@ slice() {
   local dest="$STAGE/${name/ARCH/$archtag}"; mkdir -p "$dest"
   lipo -create "${libs[@]}" -output "$dest/libXDRemuxCore.a"
   cp -R include "$dest/Headers"
-  if [ "$HEVC" != "vt" ]; then
-    # The archive now contains C++ (x265): let the module pull in libc++.
+  if [[ "$HEVC" != "vt" || -n "${XDREMUX_APPLE_LIBHEIF_ROOT:-}" ]]; then
     sed -i '' 's|^}$|    link "c++"\
 }|' "$dest/Headers/module.modulemap"
     grep -q 'link "c++"' "$dest/Headers/module.modulemap"
+  fi
+  if [[ -n "${XDREMUX_APPLE_LIBHEIF_ROOT:-}" ]]; then
+    sed -i '' 's|^}$|    link "z"\
+}|' "$dest/Headers/module.modulemap"
   fi
   rm -f "${libs[@]}"
 }
@@ -209,6 +223,7 @@ echo "==> Build record"
   echo "core_version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
   echo "hevc_backend=$HEVC"
   echo "slices=$SLICES"
+  if [[ -n "${XDREMUX_APPLE_LIBHEIF_ROOT:-}" ]]; then echo "decoders=rust libheif"; fi
   echo "archs=$ARCHS"
   for d in "$STAGE"/*/; do
     echo "$(basename "$d")=$(shasum -a 256 "$d/libXDRemuxCore.a" | cut -d' ' -f1)"
